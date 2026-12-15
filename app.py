@@ -1,6 +1,6 @@
 import streamlit as st
 from compressor_model import calculate_compressor
-from visuals import show_compressor_diagram, show_performance_plots, show_dashboard
+from visuals import show_integrated_dashboard
 from compare_AB import show_case_comparison
 from missions import show_mission, show_troubleshooting
 from validation import show_validation
@@ -76,11 +76,12 @@ st.write(
     "temperature and power requirement of an air compressor."
 )
 
-st.info(
-    "Model: steady-state, adiabatic compression of ideal-gas air "
-    "with constant specific heats and negligible changes in "
-    "potential and kinetic energy."
-)
+with st.expander("About the compressor model"):
+    st.info(
+        "Model: steady-state, adiabatic compression of ideal-gas air "
+        "with constant specific heats and negligible changes in "
+        "potential and kinetic energy."
+    )
 
 st.sidebar.checkbox("Reduce animation", key="reduce_motion", help="Show static gauges and internal schematic without moving particles or shaft.")
 
@@ -166,9 +167,26 @@ if st.session_state["compressor_running"]:
         st.error(str(error))
         st.warning("Correct the inputs to display operating results.")
 
-    else:
-        st.success("Compressor running: steady-state results displayed.")
-        
+
+else:
+    st.info(
+        "Compressor stopped. Adjust your inputs, "
+        "then click [Start Compressor]."
+    )
+
+st.caption(
+    "Start and Stop select the state of operation. Values are steady-state predictions, not sensor measurements or time-history data. "
+)
+
+# Organize existing features and theory/export into the tabs
+free_play_tab, comparison_tab, mission_tab, theory_tab = st.tabs(
+    ["Free Play", "Case Comparison", "Mission", "Theory & PDF"]
+)
+
+with free_play_tab:
+    show_integrated_dashboard(P1, P2, T1, mass_flow, efficiency, results)
+
+    if results is not None:
         #  operating limits for the compressor
         temperature_limit = 600.0  # units K
         power_limit = 30.0         # units kW
@@ -192,78 +210,6 @@ if st.session_state["compressor_running"]:
                 "Increasing efficiency, reducing mass flow, or reducing "
                 "outlet pressure can lower its power requirement."
             )
-
-else:
-    st.info(
-        "Compressor stopped. Adjust your inputs, "
-        "then click [Start Compressor]."
-    )
-
-st.caption(
-    "Start and Stop select the state of operation. Values are steady-state predictions, not sensor measurements or time-history data. "
-)
-
-# Organize existing features and theory/export into the tabs
-free_play_tab, comparison_tab, mission_tab, theory_tab = st.tabs(
-    ["Free Play", "Case Comparison", "Mission", "Theory & PDF"]
-)
-
-with free_play_tab:
-    if results is None:
-        st.info("Compressor stopped or inputs invalid. No operating values are displayed.")
-        show_compressor_diagram(P1, P2, T1, None, 0.0, 0.0, running=False)
-
-    else:
-        show_dashboard(P1, P2, T1, mass_flow, efficiency, results)
-        st.subheader("Compressor System")
-
-        show_compressor_diagram(
-            P1=P1,
-            P2=P2,
-            T1=T1,
-            T2=results["T2"],
-            mass_flow=mass_flow,
-            power=results["power"],
-        )
-
-        st.subheader("Simulation Results")
-        col1, col2 = st.columns(2)
-
-        with col1:
-            st.metric(
-                "Ideal outlet temperature",
-                f"{results['T2a']:.2f} K",
-            )
-
-            st.metric(
-                "Specific work input",
-                f"{results['specific_work']:.2f} kJ/kg",
-            )
-
-        with col2:
-            st.metric(
-                "Actual outlet temperature",
-                f"{results['T2']:.2f} K",
-            )
-
-            st.metric(
-                "Compressor power input",
-                f"{results['power']:.2f} kW",
-            )
-
-        st.caption(
-            "Results update automatically when you change an input. "
-            "All displayed pressures are absolute."
-        )
-
-        show_performance_plots(
-            P1=P1,
-            P2=P2,
-            T1=T1,
-            mass_flow=mass_flow,
-            efficiency=efficiency,
-        )
-
         with st.expander("Validation Checks"):
             show_validation(
                 T1=T1,

@@ -11,7 +11,7 @@ ORANGE = "#fb923c"
 GREEN = "#34d399"
 
 
-def gauge_svg(label, value, unit, limit=None, inverse=False, motion=True):
+def gauge_svg(label, value, unit, limit=None, inverse=False, motion=True, compact=False):
     """Needle gauges show calculated states, not measured sensor data."""
     upper = 100.0 if inverse else max(1.25 * value, 1.25 * (limit or value), 1.0)
     start = 0.0
@@ -31,7 +31,7 @@ def gauge_svg(label, value, unit, limit=None, inverse=False, motion=True):
     state = "LOW" if inverse and value < 60 else "CAUTION" if inverse and value < 80 else "WITHIN TARGET" if inverse else (
         "ABOVE LIMIT" if limit and value > limit else "NEAR LIMIT" if limit and value >= 0.8*limit else "WITHIN LIMIT" if limit else "STATE VALUE"
     )
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 245" role="img" aria-label="{label}: {value:.2f} {unit}">
+    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 245" role="img" aria-label="{label}: {value:.2f} {unit}">
     <rect width="300" height="245" rx="18" fill="#10263b"/>
     <g font-family="Arial,sans-serif" text-anchor="middle" fill="#e2e8f0">
     <text x="150" y="24" font-size="15">{label}</text>{''.join(arcs)}
@@ -42,6 +42,15 @@ def gauge_svg(label, value, unit, limit=None, inverse=False, motion=True):
     <text x="35" y="154" font-size="10">0</text><text x="265" y="154" font-size="10">{upper:g}</text>
     <text x="150" y="227" font-size="11">{'Target: 80% or higher' if inverse else f'Demo limit: {limit:g} {unit}' if limit else 'No equipment rating assumed'}</text>
     </g></svg>'''
+    if compact:
+        # Use the same gauge, with larger type and its limit note in the legend.
+        import re
+        svg = re.sub(r'<text x="150" y="227".*?</text>', '', svg)
+        svg = svg.replace('0 0 300 245', '0 0 300 215')
+        svg = svg.replace('height="245"', 'height="215"')
+        svg = svg.replace('font-size="15"', 'font-size="18"')
+        svg = svg.replace('font-size="27"', 'font-size="30"')
+    return svg
 
 
 def show_dashboard(P1, P2, T1, mass_flow, efficiency, results):
@@ -295,32 +304,125 @@ def build_sweep(mode, P1, P2, T1, mass_flow, efficiency):
     return axis, selected, rows
 
 
-def show_performance_plots(P1, P2, T1, mass_flow, efficiency):
-    """Live parameter exploration; no invented historical or time-series values."""
-    st.subheader("Live Performance Explorer")
-    mode = st.selectbox("Vary one input", ["P2/P1", "Outlet pressure", "Efficiency", "Mass flow", "Inlet temperature", "Inlet pressure"], key="sweep_mode")
+def performance_figures(mode, P1, P2, T1, mass_flow, efficiency):
+    """Build both plots and CSV rows from the same current model inputs."""
+    source_mode = "Outlet pressure" if mode == "P2/P1" else mode
+    axis, selected, rows = build_sweep(source_mode, P1, P2, T1, mass_flow, efficiency)
     if mode == "P2/P1":
-        _show_pressure_ratio_plots(P1, P2, T1, mass_flow, efficiency)
-        return
-    axis, selected, rows = build_sweep(mode, P1, P2, T1, mass_flow, efficiency)
-    fixed = {"Outlet pressure":"P2", "Efficiency":"efficiency", "Mass flow":"mass_flow", "Inlet temperature":"T1", "Inlet pressure":"P1"}[mode]
-    descriptions = {"P1":f"P1={P1:g} kPa absolute", "P2":f"P2={P2:g} kPa absolute", "T1":f"T1={T1:g} K", "mass_flow":f"mass flow={mass_flow:g} kg/s", "efficiency":f"efficiency={efficiency*100:g}%"}
-    st.caption("Held fixed: "+"; ".join(value for key,value in descriptions.items() if key!=fixed)+". Each point is a separate steady operating condition; diamonds mark the sidebar setting.")
-    xs = [row['x'] for row in rows]
+        axis = "P2/P1"
+        selected = P2/P1
+        for row in rows:
+            row["x"] = row["P2"]/row["P1"]
+    xs = [row["x"] for row in rows]
     current = calculate_compressor(P1, P2, T1, mass_flow, efficiency)
     temp = go.Figure()
-    for key, name, color, dash in [("T2a","Ideal isentropic outlet",BLUE,"dash"),("T2","Actual outlet",ORANGE,"solid")]:
-        temp.add_trace(go.Scatter(x=xs,y=[row[key] for row in rows],mode="lines",name=name,line=dict(color=color,dash=dash)))
-        temp.add_trace(go.Scatter(x=[selected],y=[current[key]],mode="markers",name=f"Selected {name}",showlegend=False,marker=dict(color=color,size=11,symbol="diamond")))
-    power = go.Figure(go.Scatter(x=xs,y=[row['power'] for row in rows],mode="lines",name="Shaft power",line=dict(color=GREEN)))
-    power.add_trace(go.Scatter(x=[selected],y=[current['power']],mode="markers",name="Selected case",marker=dict(color=GREEN,size=11,symbol="diamond")))
-    temp.update_layout(title=f"Outlet temperatures vs. {mode.lower()}",xaxis_title=axis,yaxis_title="Outlet temperature (K)",hovermode="x unified")
-    power.update_layout(title=f"Shaft power vs. {mode.lower()}",xaxis_title=axis,yaxis_title="Shaft-power input (kW)",hovermode="x unified")
-    for figure in (temp,power):
-        figure.update_layout(margin=dict(l=45,r=20,t=65,b=55),height=380,legend=dict(orientation="h",y=1.15))
-        st.plotly_chart(figure,width="stretch")
-    st.caption("Curves may include conditions above the educational operating limits. Such points illustrate the model and are not approved equipment operating recommendations.")
-    buffer=io.StringIO()
-    writer=csv.DictWriter(buffer,fieldnames=list(rows[0]))
-    writer.writeheader(); writer.writerows(rows)
-    st.download_button("Download this sweep (CSV)",buffer.getvalue(),file_name="compressor_parameter_sweep.csv",mime="text/csv")
+    for key, name, color, dash in [("T2a", "Ideal isentropic outlet", BLUE, "dash"),
+                                    ("T2", "Actual outlet", ORANGE, "solid")]:
+        temp.add_trace(go.Scatter(x=xs, y=[row[key] for row in rows], mode="lines",
+                                 name=name, line=dict(color=color, dash=dash)))
+        temp.add_trace(go.Scatter(x=[selected], y=[current[key]], mode="markers",
+                                 name=f"Selected {name}", showlegend=False,
+                                 marker=dict(color=color, size=10, symbol="diamond")))
+    power = go.Figure(go.Scatter(x=xs, y=[row["power"] for row in rows], mode="lines",
+                                name="Shaft power", line=dict(color=GREEN)))
+    power.add_trace(go.Scatter(x=[selected], y=[current["power"]], mode="markers",
+                              name="Selected case", showlegend=False,
+                              marker=dict(color=GREEN, size=10, symbol="diamond")))
+    temp.update_layout(xaxis_title=axis, yaxis_title="Outlet temperature (K)", hovermode="x unified")
+    power.update_layout(xaxis_title=axis, yaxis_title="Shaft-power input (kW)", hovermode="x unified")
+    fixed = {"Outlet pressure": "P2", "Efficiency": "efficiency", "Mass flow": "mass_flow",
+             "Inlet temperature": "T1", "Inlet pressure": "P1"}[source_mode]
+    descriptions = {"P1": f"P1={P1:g} kPa absolute", "P2": f"P2={P2:g} kPa absolute",
+                    "T1": f"T1={T1:g} K", "mass_flow": f"mass flow={mass_flow:g} kg/s",
+                    "efficiency": f"efficiency={efficiency*100:g}%"}
+    held = "; ".join(value for key, value in descriptions.items() if key != fixed)
+    return temp, power, rows, held
+
+
+def show_performance_plots(P1, P2, T1, mass_flow, efficiency, compact=False):
+    """Live parameter exploration; no invented historical or time-series values."""
+    st.subheader("Performance Explorer" if compact else "Live Performance Explorer")
+    mode = st.selectbox("Vary one input", ["P2/P1", "Outlet pressure", "Efficiency", "Mass flow",
+                                         "Inlet temperature", "Inlet pressure"], key="sweep_mode")
+    temp, power, rows, held = performance_figures(mode, P1, P2, T1, mass_flow, efficiency)
+    if compact:
+        quantity = st.selectbox("Show graph", ["Outlet temperatures", "Shaft power"], key="dashboard_graph")
+        figures = [temp if quantity == "Outlet temperatures" else power]
+    else:
+        figures = [temp, power]
+    for figure in figures:
+        figure.update_layout(margin=dict(l=45, r=12, t=45, b=55), height=340 if compact else 400,
+                             legend=dict(orientation="h", y=1.2, font=dict(size=10)),
+                             font=dict(size=12))
+        st.plotly_chart(figure, width="stretch")
+    st.caption("Diamonds mark the current sidebar setting. Each curve compares separate steady operating conditions.")
+    with st.expander("Graph details & CSV"):
+        st.caption("Held fixed: " + held + ".")
+        st.caption("Curves may include conditions above the educational operating limits. Such points illustrate the model and are not equipment operating recommendations.")
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+        st.download_button("Download this sweep (CSV)", buffer.getvalue(),
+                           file_name="compressor_parameter_sweep.csv", mime="text/csv",
+                           key="dashboard_sweep_csv", on_click="ignore")
+
+
+def show_integrated_dashboard(P1, P2, T1, mass_flow, efficiency, results):
+    """Arrange the existing visuals together; wrap cards on smaller screens."""
+    running = results is not None
+    st.subheader("Operating Dashboard")
+    # A horizontal native container wraps panels rather than shrinking all labels.
+    with st.container(horizontal=True, wrap=True, gap="small"):
+        st.markdown("**RUNNING**" if running else "**STOPPED / INPUTS INVALID**")
+        st.write(f"Pressure ratio: {P2/P1:.2f}")
+        st.write(f"Selected mass flow: {mass_flow:.2f} kg/s")
+        st.write(f"Selected efficiency: {efficiency*100:.0f}%")
+    with st.container(horizontal=True, wrap=True, gap="small", vertical_alignment="top"):
+        with st.container(width=320, border=True):
+            st.subheader("Operating Gauges")
+            if running:
+                items = [
+                    ("Inlet pressure P1", P1, "kPa", None, False),
+                    ("Outlet pressure P2", P2, "kPa", None, False),
+                    ("Inlet temperature T1", T1, "K", None, False),
+                    ("Outlet temperature T2", results["T2"], "K", 600.0, False),
+                    ("Shaft-power input", results["power"], "kW", 30.0, False),
+                    ("Isentropic efficiency", efficiency*100, "%", None, True),
+                ]
+                motion = not st.session_state.get("reduce_motion", False)
+                for offset in (0, 2, 4):
+                    for column, item in zip(st.columns(2), items[offset:offset+2]):
+                        with column:
+                            st.image(gauge_svg(*item, motion=motion, compact=True), width="stretch")
+                st.caption("Demo limits: T2 600 K; power 30 kW. Efficiency target: 80% or higher.")
+            else:
+                st.info("Start with valid inputs to display operating gauges.")
+        with st.container(width=600, border=True):
+            st.subheader("Compressor System")
+            show_compressor_diagram(P1, P2, T1, results["T2"] if running else None,
+                                    mass_flow if running else 0.0, results["power"] if running else 0.0,
+                                    running=running)
+            if running:
+                col1, col2 = st.columns(2)
+                col1.metric("Ideal outlet temperature", f"{results['T2a']:.2f} K")
+                col2.metric("Actual outlet temperature", f"{results['T2']:.2f} K")
+                col1.metric("Specific work input", f"{results['specific_work']:.2f} kJ/kg")
+                col2.metric("Temperature rise T2 - T1", f"{results['T2']-T1:.2f} K")
+            else:
+                st.caption("No through-flow or operating results are displayed while stopped or invalid.")
+        with st.container(width=440, border=True):
+            if running:
+                show_performance_plots(P1, P2, T1, mass_flow, efficiency, compact=True)
+            else:
+                st.subheader("Performance Explorer")
+                st.info("Start with valid inputs to explore the performance curves.")
+    st.caption("Panels wrap on narrower screens. Collapse the sidebar for more room; use the image fullscreen control or expanded visuals below for a closer look.")
+    with st.expander("Gauge colors & interpretation"):
+        st.caption("Calculated steady-state values; pressures are absolute. Green = within the selected demonstration limit, amber = 80–100% of it, red = above it. Efficiency bands: below 60%, 60–80%, and 80–100%. Blue gauges indicate state values with no equipment rating assumed. Scales expand to keep values visible. These are educational targets, not equipment safety ratings.")
+    with st.expander("Expanded gauges & compressor diagram"):
+        if running:
+            show_dashboard(P1, P2, T1, mass_flow, efficiency, results)
+        show_compressor_diagram(P1, P2, T1, results["T2"] if running else None,
+                                mass_flow if running else 0.0, results["power"] if running else 0.0,
+                                running=running)
