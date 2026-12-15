@@ -1,3 +1,6 @@
 # Python packages required to run the virtual lab
 streamlit==1.68.0
 plotly==7.2.0
+
+# Generates downloadable operating-results PDFs
+reportlab==4.4.10

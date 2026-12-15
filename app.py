@@ -1,9 +1,10 @@
 import streamlit as st
 from compressor_model import calculate_compressor
-from visuals import show_compressor_diagram, show_performance_plots
+from visuals import show_compressor_diagram, show_performance_plots, show_dashboard
 from compare_AB import show_case_comparison
-from missions import show_mission
+from missions import show_mission, show_troubleshooting
 from validation import show_validation
+from theory_export import show_theory_and_export
 
 
 st.set_page_config(
@@ -35,6 +36,7 @@ def reset_compressor():
         st.session_state[key] = value
 
     st.session_state["compressor_running"] = False
+    st.session_state.pop("loaded_fault", None)
 
 
 def show_saved_cases():
@@ -80,6 +82,8 @@ st.info(
     "potential and kinetic energy."
 )
 
+st.sidebar.checkbox("Reduce animation", key="reduce_motion", help="Show static gauges and internal schematic without moving particles or shaft.")
+
 st.sidebar.header("Equipment Controls")
 
 st.sidebar.button(
@@ -104,7 +108,7 @@ st.sidebar.caption(
     "Saved cases are kept."
 )
 
-# Sidebar controls shared by three tabs
+# Sidebar controls shared by all tabs
 st.sidebar.header("System Conditions")
 
 P1 = st.sidebar.number_input(
@@ -172,7 +176,7 @@ if st.session_state["compressor_running"]:
         st.caption(
             "Operating limits: outlet temperature "
             "600 K and shaft-power input 30 kW. "
-            "These are the experimental limits."
+            "These are educational demonstration limits, not manufacturer ratings."
         )
 
         if results["T2"] > temperature_limit:
@@ -196,22 +200,21 @@ else:
     )
 
 st.caption(
-    "Start and Stop select the state of operation. "
+    "Start and Stop select the state of operation. Values are steady-state predictions, not sensor measurements or time-history data. "
 )
 
-# Organize  existing features into the three tabs
-free_play_tab, comparison_tab, mission_tab = st.tabs(
-    ["Free Play", "Case Comparison", "Mission"]
+# Organize existing features and theory/export into the tabs
+free_play_tab, comparison_tab, mission_tab, theory_tab = st.tabs(
+    ["Free Play", "Case Comparison", "Mission", "Theory & PDF"]
 )
 
 with free_play_tab:
     if results is None:
-        st.info(
-            "Start the compressor with valid inputs "
-            "to show operating results."
-        )
+        st.info("Compressor stopped or inputs invalid. No operating values are displayed.")
+        show_compressor_diagram(P1, P2, T1, None, 0.0, 0.0, running=False)
 
     else:
+        show_dashboard(P1, P2, T1, mass_flow, efficiency, results)
         st.subheader("Compressor System")
 
         show_compressor_diagram(
@@ -283,20 +286,18 @@ with comparison_tab:
         )
 
 with mission_tab:
-    if results is None:
-        st.info(
-            "Start the compressor with valid inputs "
-            "to attempt the mission."
-        )
+    supply_tab, fault_tab = st.tabs(["Supply Mission", "Troubleshooting"])
+    with supply_tab:
+        if results is None:
+            st.info("Start the compressor with valid inputs to attempt the supply mission.")
+        else:
+            show_mission(P1=P1, P2=P2, T1=T1, mass_flow=mass_flow, results=results)
+    with fault_tab:
+        show_troubleshooting(P1, P2, T1, mass_flow, efficiency, results)
 
-    else:
-        show_mission(
-            P1=P1,
-            P2=P2,
-            T1=T1,
-            mass_flow=mass_flow,
-            results=results,
-        )
+
+with theory_tab:
+    show_theory_and_export(P1, P2, T1, mass_flow, efficiency, results)
 
 
 # Reference equations are available below all tabs

@@ -1,7 +1,12 @@
 """THERMODYNAMICS PROJECT: Steady-state, adiabatic air compressor model."""
 
 
+from math import isfinite
+
 def calculate_compressor(P1, P2, T1, mass_flow, efficiency):
+
+    if not all(isfinite(value) for value in (P1, P2, T1, mass_flow, efficiency)):
+        raise ValueError("Inputs must be finite numbers.")
 
     # Makes sure operating conditions are valid for air compressor model calculations.
     if P1 <= 0 or P2 <= 0:
@@ -17,7 +22,7 @@ def calculate_compressor(P1, P2, T1, mass_flow, efficiency):
         raise ValueError("Mass flow rate should be positive.")
 
     if not 0 < efficiency <= 1:
-        raise ValueError("Efficiency hast to be greater than 0 and no more than 1.")
+        raise ValueError("Efficiency has to be greater than 0 and no more than 1.")
 
     # Constant air properties.
     cp = 1.005  # UNITS kJ/(kg*K)
