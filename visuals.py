@@ -349,11 +349,19 @@ def show_performance_plots(P1, P2, T1, mass_flow, efficiency, compact=False):
         quantity = st.selectbox("Show graph", ["Outlet temperatures", "Shaft power"], key="dashboard_graph")
         figures = [temp if quantity == "Outlet temperatures" else power]
     else:
+        temp.update_layout(title=f"Outlet temperatures vs. {mode.lower()}")
+        power.update_layout(title=f"Shaft power vs. {mode.lower()}")
         figures = [temp, power]
     for figure in figures:
         figure.update_layout(margin=dict(l=45, r=12, t=45, b=55), height=340 if compact else 400,
                              legend=dict(orientation="h", y=1.2, font=dict(size=10)),
                              font=dict(size=12))
+        if not compact:
+            figure.update_layout(
+                height=440, margin=dict(l=55, r=20, t=65, b=100),
+                legend=dict(orientation="h", x=0, y=-0.22,
+                            xanchor="left", yanchor="top", font=dict(size=12)),
+            )
         st.plotly_chart(figure, width="stretch")
     st.caption("Diamonds mark the current sidebar setting. Each curve compares separate steady operating conditions.")
     with st.expander("Graph details & CSV"):
@@ -369,55 +377,50 @@ def show_performance_plots(P1, P2, T1, mass_flow, efficiency, compact=False):
 
 
 def show_integrated_dashboard(P1, P2, T1, mass_flow, efficiency, results):
-    """Arrange the existing visuals together; wrap cards on smaller screens."""
+    """Fill the top row with gauges and the system; show full-width plots below."""
     running = results is not None
     st.subheader("Operating Dashboard")
-    # A horizontal native container wraps panels rather than shrinking all labels.
+    # The operating summary can wrap independently of the main panels.
     with st.container(horizontal=True, wrap=True, gap="small"):
         st.markdown("**RUNNING**" if running else "**STOPPED / INPUTS INVALID**")
         st.write(f"Pressure ratio: {P2/P1:.2f}")
         st.write(f"Selected mass flow: {mass_flow:.2f} kg/s")
         st.write(f"Selected efficiency: {efficiency*100:.0f}%")
-    with st.container(horizontal=True, wrap=True, gap="small", vertical_alignment="top"):
-        with st.container(width=320, border=True):
-            st.subheader("Operating Gauges")
-            if running:
-                items = [
-                    ("Inlet pressure P1", P1, "kPa", None, False),
-                    ("Outlet pressure P2", P2, "kPa", None, False),
-                    ("Inlet temperature T1", T1, "K", None, False),
-                    ("Outlet temperature T2", results["T2"], "K", 600.0, False),
-                    ("Shaft-power input", results["power"], "kW", 30.0, False),
-                    ("Isentropic efficiency", efficiency*100, "%", None, True),
-                ]
-                motion = not st.session_state.get("reduce_motion", False)
-                for offset in (0, 2, 4):
-                    for column, item in zip(st.columns(2), items[offset:offset+2]):
-                        with column:
-                            st.image(gauge_svg(*item, motion=motion, compact=True), width="stretch")
-                st.caption("Demo limits: T2 600 K; power 30 kW. Efficiency target: 80% or higher.")
-            else:
-                st.info("Start with valid inputs to display operating gauges.")
-        with st.container(width=600, border=True):
-            st.subheader("Compressor System")
-            show_compressor_diagram(P1, P2, T1, results["T2"] if running else None,
-                                    mass_flow if running else 0.0, results["power"] if running else 0.0,
-                                    running=running)
-            if running:
-                col1, col2 = st.columns(2)
-                col1.metric("Ideal outlet temperature", f"{results['T2a']:.2f} K")
-                col2.metric("Actual outlet temperature", f"{results['T2']:.2f} K")
-                col1.metric("Specific work input", f"{results['specific_work']:.2f} kJ/kg")
-                col2.metric("Temperature rise T2 - T1", f"{results['T2']-T1:.2f} K")
-            else:
-                st.caption("No through-flow or operating results are displayed while stopped or invalid.")
-        with st.container(width=440, border=True):
-            if running:
-                show_performance_plots(P1, P2, T1, mass_flow, efficiency, compact=True)
-            else:
-                st.subheader("Performance Explorer")
-                st.info("Start with valid inputs to explore the performance curves.")
-    st.caption("Panels wrap on narrower screens. Collapse the sidebar for more room; use the image fullscreen control or expanded visuals below for a closer look.")
+    # Proportional columns use the entire available desktop width.
+    gauge_panel, diagram_panel = st.columns([1, 1.9], gap="medium", border=True)
+    with gauge_panel:
+        st.subheader("Operating Gauges")
+        if running:
+            items = [
+                ("Inlet pressure P1", P1, "kPa", None, False),
+                ("Outlet pressure P2", P2, "kPa", None, False),
+                ("Inlet temperature T1", T1, "K", None, False),
+                ("Outlet temperature T2", results["T2"], "K", 600.0, False),
+                ("Shaft-power input", results["power"], "kW", 30.0, False),
+                ("Isentropic efficiency", efficiency*100, "%", None, True),
+            ]
+            motion = not st.session_state.get("reduce_motion", False)
+            for offset in (0, 2, 4):
+                for column, item in zip(st.columns(2), items[offset:offset+2]):
+                    with column:
+                        st.image(gauge_svg(*item, motion=motion, compact=True), width="stretch")
+            st.caption("Demo limits: T2 600 K; power 30 kW. Efficiency target: 80% or higher.")
+        else:
+            st.info("Start with valid inputs to display operating gauges.")
+    with diagram_panel:
+        st.subheader("Compressor System")
+        show_compressor_diagram(P1, P2, T1, results["T2"] if running else None,
+                                mass_flow if running else 0.0, results["power"] if running else 0.0,
+                                running=running)
+        if running:
+            col1, col2 = st.columns(2)
+            col1.metric("Ideal outlet temperature", f"{results['T2a']:.2f} K")
+            col2.metric("Actual outlet temperature", f"{results['T2']:.2f} K")
+            col1.metric("Specific work input", f"{results['specific_work']:.2f} kJ/kg")
+            col2.metric("Temperature rise T2 - T1", f"{results['T2']-T1:.2f} K")
+        else:
+            st.caption("No through-flow or operating results are displayed while stopped or invalid.")
+    st.caption("Gauges and the compressor share the full available width. Use the image fullscreen control or expanded visuals below for a closer look. On phones, the columns may stack.")
     with st.expander("Gauge colors & interpretation"):
         st.caption("Calculated steady-state values; pressures are absolute. Green = within the selected demonstration limit, amber = 80–100% of it, red = above it. Efficiency bands: below 60%, 60–80%, and 80–100%. Blue gauges indicate state values with no equipment rating assumed. Scales expand to keep values visible. These are educational targets, not equipment safety ratings.")
     with st.expander("Expanded gauges & compressor diagram"):
@@ -426,3 +429,10 @@ def show_integrated_dashboard(P1, P2, T1, mass_flow, efficiency, results):
         show_compressor_diagram(P1, P2, T1, results["T2"] if running else None,
                                 mass_flow if running else 0.0, results["power"] if running else 0.0,
                                 running=running)
+
+    st.divider()
+    if running:
+        show_performance_plots(P1, P2, T1, mass_flow, efficiency, compact=False)
+    else:
+        st.subheader("Live Performance Explorer")
+        st.info("Start with valid inputs to explore the performance curves.")
