@@ -4,6 +4,11 @@ import io
 import streamlit as st
 import plotly.graph_objects as go
 from compressor_model import calculate_compressor
+from lab_config import (
+    P1_RANGE, T1_RANGE, MASS_FLOW_RANGE, EFFICIENCY_RANGE, RATIO_RANGE,
+    TEMPERATURE_CAUTION, TEMPERATURE_LIMIT, POWER_CAUTION, POWER_LIMIT,
+    celsius, validate_profile,
+)
 
 
 BLUE = "#38bdf8"
@@ -13,10 +18,19 @@ GREEN = "#34d399"
 
 def gauge_svg(label, value, unit, limit=None, inverse=False, motion=True, compact=False):
     """Needle gauges show calculated states, not measured sensor data."""
-    upper = 100.0 if inverse else max(1.25 * value, 1.25 * (limit or value), 1.0)
+    # Keep a stable scale inside the chosen profile so needles show input changes.
+    if inverse:
+        upper = 100.0
+    else:
+        scale = (1.25*limit if limit else
+                 1.25*P1_RANGE[1] if unit == "kPa" and "P1" in label else
+                 1.25*P1_RANGE[1]*RATIO_RANGE[1] if unit == "kPa" else
+                 1.10*T1_RANGE[1] if unit == "K" else max(1.25*value, 1.0))
+        upper = max(scale, 1.10*value, 1.0)
     start = 0.0
+    caution = (TEMPERATURE_CAUTION if unit == "K" else POWER_CAUTION if unit == "kW" else 0.8*limit) if limit else None
     steps = [(0.6, "#f87171"), (0.8, "#fbbf24"), (1.0, GREEN)] if inverse else (
-        [(0.8 * limit / upper, GREEN), (limit / upper, "#fbbf24"), (1.0, "#f87171")]
+        [(caution / upper, GREEN), (limit / upper, "#fbbf24"), (1.0, "#f87171")]
         if limit else [(1.0, BLUE)]
     )
     arcs = []
@@ -29,7 +43,7 @@ def gauge_svg(label, value, unit, limit=None, inverse=False, motion=True, compac
     angle = 180 * min(max(value / upper, 0), 1)
     animation = f'<animateTransform attributeName="transform" type="rotate" from="0 150 140" to="{angle} 150 140" dur="0.6s" fill="freeze"/>' if motion else ''
     state = "LOW" if inverse and value < 60 else "CAUTION" if inverse and value < 80 else "WITHIN TARGET" if inverse else (
-        "ABOVE LIMIT" if limit and value > limit else "NEAR LIMIT" if limit and value >= 0.8*limit else "WITHIN LIMIT" if limit else "STATE VALUE"
+        "ABOVE LIMIT" if limit and value > limit else "NEAR LIMIT" if limit and value >= caution else "WITHIN LIMIT" if limit else "STATE VALUE"
     )
     svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 245" role="img" aria-label="{label}: {value:.2f} {unit}">
     <rect width="300" height="245" rx="18" fill="#10263b"/>
@@ -61,8 +75,8 @@ def show_dashboard(P1, P2, T1, mass_flow, efficiency, results):
         ("Inlet pressure P1", P1, "kPa", None, False),
         ("Outlet pressure P2", P2, "kPa", None, False),
         ("Inlet temperature T1", T1, "K", None, False),
-        ("Outlet temperature T2", results["T2"], "K", 600.0, False),
-        ("Shaft-power input", results["power"], "kW", 30.0, False),
+        ("Outlet temperature T2", results["T2"], "K", TEMPERATURE_LIMIT, False),
+        ("Shaft-power input", results["power"], "kW", POWER_LIMIT, False),
         ("Isentropic efficiency", efficiency*100, "%", None, True),
     ]
     for offset in (0, 3):
@@ -74,111 +88,267 @@ def show_dashboard(P1, P2, T1, mass_flow, efficiency, results):
     columns[0].metric("P2/P1", f"{P2/P1:.2f}")
     columns[1].metric("Temperature rise T2 - T1", f"{results['T2']-T1:.2f} K")
     columns[2].metric("Mass flow", f"{mass_flow:.2f} kg/s")
-    st.caption("Calculated steady-state values; all pressures are absolute. Green = within the chosen demonstration limit, amber = 80–100% of it, red = above it. Efficiency bands: below 60%, 60–80%, and 80–100%. These are educational targets, not equipment safety ratings. Gauge scales expand to keep the selected values visible.")
+    st.caption("Calculated steady-state values; all pressures are absolute. Green = below the teaching caution threshold; amber = caution; red = above the teaching warning threshold. Efficiency bands: below 60%, 60–80%, and 80–100%. These are educational targets, not equipment safety ratings. Gauge scales expand to keep the selected values visible.")
 
 
 def compressor_svg(P1, P2, T1, T2, mass_flow, power, running=True, motion=True):
-    """Illustrative centrifugal-compressor cutaway; not an internal flow solution."""
+    """Illustrative projected cutaway with axial inlet and radial impeller.
+
+    Geometry, particle motion, rotor speed and intermediate colors are visual
+    explanations, not additional results from the steady-state model.
+    """
     active = running and motion
-    blades = ''.join(
-        f'<path d="M22,-8 C58,-18 79,-47 72,-82 Q104,-62 108,-32 Q74,-4 24,9 Z" transform="rotate({i*40})" fill="url(#bladeMetal)" stroke="#e2e8f0" stroke-width="1.4"/>'
-        for i in range(9)
-    )
-    rotation = '<animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="2.4s" repeatCount="indefinite"/>' if active else ''
-    bolts = ''.join(
-        f'<circle cx="{445+149*math.cos(a):.2f}" cy="{302+149*math.sin(a):.2f}" r="5.5" fill="#d8e0eb" stroke="#46556b" stroke-width="2"/>'
-        for a in [math.radians(deg) for deg in (40,80,120,160,200,240,280)]
-    )
-    fins = ''.join(f'<line x1="{x}" y1="391" x2="{x}" y2="468" stroke="#071e2c" stroke-width="5"/>' for x in range(728,916,16))
-    shaft_motion = '<animate attributeName="stroke-dashoffset" from="0" to="-20" dur="0.7s" repeatCount="indefinite"/>' if active else ''
-    paths=[]
-    still=[(90,302),(155,302),(220,302),(285,302),(350,302),(414,302),(465,272),(491,234),(532,202),(590,173),(660,161),(735,161),(810,161),(885,161),(950,161)]
+
+    def point(radius, angle, height=0):
+        return 450 + radius*math.cos(angle), 448 + 0.43*radius*math.sin(angle) - height
+
+    def path(points):
+        return 'M' + ' L'.join(f'{x:.2f},{y:.2f}' for x, y in points) + ' Z'
+
+    def curve(points, move=True):
+        """Smooth a projected edge using cubic segments through its samples."""
+        result = f'M{points[0][0]:.2f},{points[0][1]:.2f}' if move else ''
+        for i in range(len(points)-1):
+            before = points[max(0, i-1)]
+            start, end = points[i], points[i+1]
+            after = points[min(len(points)-1, i+2)]
+            c1 = (start[0]+(end[0]-before[0])/6, start[1]+(end[1]-before[1])/6)
+            c2 = (end[0]-(after[0]-start[0])/6, end[1]-(after[1]-start[1])/6)
+            result += f' C{c1[0]:.2f},{c1[1]:.2f} {c2[0]:.2f},{c2[1]:.2f} {end[0]:.2f},{end[1]:.2f}'
+        return result
+
+    def rotor_frame(phase):
+        # Curved, thick-edged vanes retain the same illustrative rotation cycle.
+        blades = []
+        for index in range(12):
+            angle = index*math.tau/12 + phase
+            lower, upper, edge = [], [], []
+            for sample in range(17):
+                radius = 27 + 130*sample/16
+                turn = angle - 0.83*(radius/157)**1.45
+                hub_height = 126*(1-radius/170)**1.7
+                blade_height = 18 + 20*math.sin(math.pi*radius/170)
+                lower.append(point(radius, turn, hub_height))
+                upper.append(point(radius, turn, hub_height+blade_height))
+                edge.append(point(radius, turn+0.018, hub_height+blade_height-0.7))
+            light = (math.cos(angle-2.2)+1)/2
+            color = f'#{int(8+23*light):02x}{int(72+62*light):02x}{int(132+70*light):02x}'
+            face = curve(lower) + f' L{upper[-1][0]:.2f},{upper[-1][1]:.2f}' + curve(upper[::-1], False) + ' Z'
+            lip = curve(upper) + f' L{edge[-1][0]:.2f},{edge[-1][1]:.2f}' + curve(edge[::-1], False) + ' Z'
+            blade = f'<path d="{face}" fill="{color}" stroke="#15547e" stroke-width="0.9"/>'
+            blade += f'<path d="{face}" fill="url(#bladeSheen)"/>'
+            blade += f'<path d="{lip}" fill="url(#bladeEdge)" stroke="#60a8d0" stroke-width="0.35"/>'
+            blade += f'<path d="{curve(lower)}" fill="none" stroke="#0e507e" stroke-width="1.6" opacity=".65"/>'
+            blades.append((math.sin(angle-0.35), blade))
+        rear = ''.join(blade for depth,blade in sorted(blades) if depth < 0)
+        front = ''.join(blade for depth,blade in sorted(blades) if depth >= 0)
+        return f'''<path d="M290,451 A160,68 0 0,0 610,451 L610,461 A160,68 0 0,1 290,461 Z" fill="#104d7a" stroke="#184d67" stroke-width="1.5"/>
+        <ellipse cx="450" cy="451" rx="160" ry="68" fill="url(#blueDisk)" stroke="#408eb8" stroke-width="1.7"/>
+        <ellipse cx="450" cy="451" rx="154" ry="65" fill="none" stroke="#86c5e4" stroke-width=".65" opacity=".65"/>
+        {rear}
+        <path d="M423,331 Q420,387 305,448 Q450,503 595,448 Q480,387 477,331 Z" fill="url(#blueHub)"/>
+        {front}
+        <path d="M428,331 L428,355 Q450,373 472,355 L472,331 Z" fill="url(#blueHub)" stroke="#206a99" stroke-width=".8"/>
+        <ellipse cx="450" cy="331" rx="22" ry="8" fill="#398fc0" stroke="#74bee2" stroke-width="1"/>
+        <path d="M435,304 L435,331 Q450,342 465,331 L465,304 Z" fill="url(#blueHub)" stroke="#206a99" stroke-width=".7"/>
+        <ellipse cx="450" cy="304" rx="15" ry="6" fill="#58abd5" stroke="#83c7e5" stroke-width=".8"/>
+        <path d="M441,265 L441,305 Q450,311 459,305 L459,265 Z" fill="url(#blueHub)"/>
+        <ellipse cx="450" cy="265" rx="9" ry="3.8" fill="#59acd5"/>
+        <path d="M443,269 L443,301" stroke="#81cae9" stroke-width="1.1" opacity=".8"/>
+        <ellipse cx="450" cy="331" rx="20" ry="6.5" fill="none" stroke="#126397" stroke-width=".7"/>'''
+
+    def rounded_volute():
+        """Shade a sectioned toroidal casting; dimensions are illustrative."""
+        patches = []
+        # Remove the front sector so that the diffuser and impeller stay visible.
+        for i in range(120):
+            a0 = math.radians(135 + 270*i/120)
+            a1 = math.radians(135 + 270*(i+1)/120)
+            for j in range(32):
+                b0, b1 = math.pi*j/32, math.pi*(j+1)/32
+                points = []
+                for angle, section in ((a0,b0),(a1,b0),(a1,b1),(a0,b1)):
+                    radius = 246+43*math.cos(section)
+                    points.append((450+radius*math.cos(angle),
+                                   445+0.43*radius*math.sin(angle)-43*math.sin(section)))
+                angle, section = (a0+a1)/2, (b0+b1)/2
+                nx, ny, nz = math.cos(section)*math.cos(angle), math.cos(section)*math.sin(angle), math.sin(section)
+                # Cull faces pointing away from the projected camera.
+                if ny + .43*nz <= 0:
+                    continue
+                diffuse = max(0, -.42*nx-.32*ny+.84*nz)
+                reflection = max(0, -.28*nx-.18*ny+.94*nz)**20
+                brightness = .52+.45*diffuse+.20*reflection
+                color = '#'+''.join(f'{min(249,int(base*brightness)):02x}' for base in (222,224,211))
+                depth = (246+43*math.cos(section))*math.sin(angle) + .43*43*math.sin(section)
+                patches.append((depth,
+                    f'<path d="{path(points)}" fill="{color}" stroke="{color}" stroke-width=".55" stroke-linejoin="round"/>'))
+        return ''.join(face for _,face in sorted(patches))
+
+    volute_finish = rounded_volute()
+    case_bolts = []
+    for angle in (190, 220, 250, 280, 310, 340):
+        a = math.radians(angle)
+        x, y = 450+263*math.cos(a), 445+113*math.sin(a)-11
+        case_bolts.append(f'<ellipse cx="{x:.2f}" cy="{y:.2f}" rx="5.5" ry="3.3" fill="#697778" stroke="#e5e5d8" stroke-width="1.1"/><path d="M{x-2:.2f},{y:.2f} H{x+2:.2f}" stroke="#273d45" stroke-width="1.5"/>')
+    outlet_bolts = []
+    for angle in (40,90,140,220,270,320):
+        a = math.radians(angle)
+        x, y = 831+31*math.cos(a), 425+77*math.sin(a)
+        outlet_bolts.append(f'<ellipse cx="{x:.2f}" cy="{y:.2f}" rx="3.2" ry="4.4" fill="#6c797a" stroke="#e0e1d4" stroke-width="1"/><ellipse cx="{x:.2f}" cy="{y:.2f}" rx="1.2" ry="2" fill="#344b53"/>')
+
+    if active:
+        # A 30-degree blade-pitch cycle gives seamless projected rotation.
+        # SMIL is self-contained; no external scripts, assets or RPM model.
+        frames = []
+        count = 18
+        for frame in range(count):
+            phase = -frame/count * math.tau/12
+            frames.append(
+                f'<g opacity="{1 if frame == 0 else 0}">'
+                f'<animate attributeName="opacity" values="1;0;0" keyTimes="0;{1/count:.8f};1" '
+                f'calcMode="discrete" dur="1.2s" begin="{-frame*1.2/count:.8f}s" repeatCount="indefinite"/>'
+                f'{rotor_frame(phase)}</g>'
+            )
+        rotor = ''.join(frames)
+    else:
+        rotor = rotor_frame(0)
+
+    particles = []
     if running:
-        for i in range(15):
-            lane=(-8,0,8)[i%3]
-            path=f'M70,{302+lane} L425,{302+lane} Q453,{302+lane} 467,{270+lane} Q495,{211+lane} 565,{185+lane} Q615,{159+lane} 665,{161+lane} L974,{161+lane}'
-            movement=f'<animateMotion path="{path}" dur="3.4s" begin="{-i*3.4/15:.3f}s" repeatCount="indefinite"/><animate attributeName="fill" values="#38bdf8;#38bdf8;#c084fc;#fb923c;#fb923c" keyTimes="0;0.35;0.5;0.65;1" dur="3.4s" begin="{-i*3.4/15:.3f}s" repeatCount="indefinite"/>' if active else ''
-            x,y=(0,0) if active else still[i]
-            paths.append(f'<circle cx="{x}" cy="{y}" r="4.7" fill="{BLUE if i<6 else ORANGE}">{movement}</circle>')
-    inlet=f'P1 = {P1:.1f} kPa abs | T1 = {T1:.2f} K' if running else 'Inlet state: not evaluated'
-    outlet=f'P2 = {P2:.1f} kPa abs | T2 = {T2:.2f} K' if running else 'Outlet state: not evaluated'
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 610" width="1100" height="610" role="img" aria-label="Illustrative centrifugal-compressor cutaway with volute housing, inlet eye, impeller and motor">
+        for index in range(20):
+            lane = (-30, -10, 12, 32)[index % 4]
+            flow = (f'M{450+lane},217 L{450+lane},319 '
+                    f'Q{458+lane},382 {534+lane},414 '
+                    f'Q640,454 722,432 L1046,432')
+            if active:
+                movement = (
+                    f'<animateMotion path="{flow}" dur="3.6s" begin="{-index*3.6/20:.3f}s" repeatCount="indefinite"/>'
+                    f'<animate attributeName="fill" values="#38bdf8;#38bdf8;#a78bfa;#fb923c;#fb923c" '
+                    f'keyTimes="0;0.3;0.55;0.7;1" dur="3.6s" begin="{-index*3.6/20:.3f}s" repeatCount="indefinite"/>'
+                )
+                particles.append(f'<circle r="4.1" fill="#38bdf8">{movement}</circle>')
+            else:
+                still = [(420,233),(440,268),(462,298),(482,335),(497,371),
+                         (535,414),(578,432),(620,439),(665,438),(709,432),
+                         (753,432),(800,432),(848,432),(891,432),(933,432),
+                         (978,432),(1026,432),(427,304),(470,251),(553,401)]
+                x,y = still[index]
+                particles.append(f'<circle cx="{x}" cy="{y}" r="4.1" fill="{BLUE if index < 5 or index > 16 else ORANGE}"/>')
+
+    inlet = f'P1 = {P1:.1f} kPa abs | T1 = {T1:.2f} K' if running else 'Inlet state: not evaluated'
+    outlet = f'P2 = {P2:.1f} kPa abs | T2 = {T2:.2f} K' if running else 'Outlet state: not evaluated'
+    power_text = f'Shaft-power input = {power:.2f} kW' if running else 'Start to evaluate operating conditions'
+    flow_text = f'Mass flow = {mass_flow:.2f} kg/s' if running else 'No through-flow'
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 750" width="1100" height="750" role="img" aria-label="Centrifugal compressor cutaway: top axial inlet, blue impeller, radial diffuser, ported shroud, grey volute and right outlet pipe">
     <defs>
-      <linearGradient id="housing" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#587185"/><stop offset="0.4" stop-color="#283c50"/><stop offset="1" stop-color="#102436"/></linearGradient>
-      <linearGradient id="bladeMetal" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#f1f5f9"/><stop offset="0.45" stop-color="#9eafc0"/><stop offset="1" stop-color="#465b72"/></linearGradient>
-      <linearGradient id="inletPipe" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#8fa7b9"/><stop offset="0.25" stop-color="#365569"/><stop offset="0.6" stop-color="#16374b"/><stop offset="1" stop-color="#7295ac"/></linearGradient>
-      <linearGradient id="motorMetal" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#348788"/><stop offset="0.5" stop-color="#14555e"/><stop offset="1" stop-color="#0b303d"/></linearGradient>
-      <linearGradient id="shaftMetal" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#eef2f6"/><stop offset="0.5" stop-color="#8b9db1"/><stop offset="1" stop-color="#dbe5ef"/></linearGradient>
-      <linearGradient id="warmPipe"><stop stop-color="#7c3b20"/><stop offset="1" stop-color="#c7692b"/></linearGradient>
+      <linearGradient id="castMetal" x1="0" y1="0" x2="1" y2="0.8"><stop stop-color="#8d9995"/><stop offset=".22" stop-color="#eeeee0"/><stop offset=".42" stop-color="#c5c9bb"/><stop offset=".63" stop-color="#8a9590"/><stop offset=".84" stop-color="#d5d7c9"/><stop offset="1" stop-color="#596a6c"/></linearGradient>
+      <linearGradient id="wallMetal" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#707877"/><stop offset=".35" stop-color="#c6c9c1"/><stop offset=".75" stop-color="#a2a69f"/><stop offset="1" stop-color="#5d6668"/></linearGradient>
+      <linearGradient id="pipeMetal" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#e3e2d4"/><stop offset=".32" stop-color="#c3c5bd"/><stop offset=".68" stop-color="#929a97"/><stop offset="1" stop-color="#5e6b6f"/></linearGradient>
+      <linearGradient id="cutMetal" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#c2c6c0"/><stop offset="1" stop-color="#8a9494"/></linearGradient>
+      <linearGradient id="innerMetal" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#4c595d"/><stop offset="1" stop-color="#bac3bd"/></linearGradient>
+      <linearGradient id="blueHub" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#176295"/><stop offset=".4" stop-color="#46a6d9"/><stop offset=".65" stop-color="#237db5"/><stop offset="1" stop-color="#114d80"/></linearGradient>
+      <linearGradient id="blueDisk" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#48a5d7"/><stop offset="1" stop-color="#116297"/></linearGradient>
+      <linearGradient id="outletAir"><stop stop-color="#e7a26e"/><stop offset="1" stop-color="#b7592c"/></linearGradient>
+      <linearGradient id="bladeSheen" x1="0" y1="0" x2="1" y2=".6"><stop stop-color="#a1dcf4" stop-opacity=".43"/><stop offset=".38" stop-color="#e2f6ff" stop-opacity=".12"/><stop offset=".58" stop-color="#08365f" stop-opacity=".05"/><stop offset="1" stop-color="#00254b" stop-opacity=".36"/></linearGradient>
+      <linearGradient id="bladeEdge" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#c5edfa"/><stop offset=".5" stop-color="#6db8dd"/><stop offset="1" stop-color="#235f91"/></linearGradient>
+      <linearGradient id="polishedSteel" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#5b6c70"/><stop offset=".3" stop-color="#e9eee5"/><stop offset=".48" stop-color="#fffef0"/><stop offset=".7" stop-color="#9ba79f"/><stop offset="1" stop-color="#586b6e"/></linearGradient>
+      <pattern id="cutHatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(35)"><line x1="0" y1="0" x2="0" y2="8" stroke="#657379" stroke-width="1" opacity=".35"/></pattern>
+      <clipPath id="exposedFlow"><rect x="365" y="208" width="170" height="178"/><ellipse cx="450" cy="440" rx="220" ry="103"/><path d="M625,405 L1058,405 L1058,459 L625,459 Z"/></clipPath>
     </defs>
-    <rect width="1100" height="610" rx="24" fill="#081827"/>
-    <g font-family="Arial,sans-serif" fill="#e2e8f0">
-      <text x="32" y="37" font-size="23" font-weight="bold">ILLUSTRATIVE COMPRESSOR CUTAWAY</text>
-      <rect x="885" y="14" width="185" height="33" rx="16" fill="{'#064e3b' if running else '#334155'}"/>
-      <text x="977" y="36" text-anchor="middle" font-size="14" fill="{'#6ee7b7' if running else '#cbd5e1'}">{'RUNNING' if running else 'STOPPED'}</text>
-      <text x="32" y="76" font-size="17" fill="{BLUE}">INLET AIR</text>
-      <text x="32" y="102" font-size="16">{inlet}</text>
-      <text x="735" y="76" font-size="17" fill="{ORANGE}">COMPRESSED DISCHARGE</text>
-      <text x="735" y="102" font-size="16">{outlet}</text>
+    <rect width="1100" height="750" rx="24" fill="#081827"/>
+    <g font-family="Arial,sans-serif">
+      <text x="30" y="40" fill="#e2e8f0" font-size="24" font-weight="bold">CENTRIFUGAL COMPRESSOR CUTAWAY</text>
+      <rect x="918" y="17" width="151" height="34" rx="17" fill="{'#065f46' if running else '#334155'}"/>
+      <text x="993" y="40" fill="{'#a7f3d0' if running else '#cbd5e1'}" font-size="15" text-anchor="middle">{'RUNNING' if running else 'STOPPED'}</text>
+      <text x="32" y="79" fill="{BLUE}" font-size="17">INLET AIR</text>
+      <text x="32" y="107" fill="#e2e8f0" font-size="17">{inlet}</text>
+      <text x="704" y="79" fill="{ORANGE}" font-size="17">COMPRESSED DISCHARGE</text>
+      <text x="704" y="107" fill="#e2e8f0" font-size="17">{outlet}</text>
+      <text x="32" y="124" fill="#94a3b8" font-size="12">{f'Inlet temperature: {celsius(T1):.2f} °C' if running else ''}</text>
+      <text x="704" y="124" fill="#94a3b8" font-size="12">{f'Outlet temperature: {celsius(T2):.2f} °C (before cooling)' if running else ''}</text>
+      <rect x="25" y="132" width="1050" height="520" rx="18" fill="#081827"/>
+      <ellipse cx="473" cy="593" rx="280" ry="28" fill="#020b13" opacity=".65"/>
 
-      <!-- Mounting bed and cast housing feet -->
-      <path d="M280,514 L977,514 L1000,532 L263,532 Z" fill="#263b4b" stroke="#52697e" stroke-width="2"/>
-      <path d="M346,434 L375,434 L391,512 L327,512 Z M514,434 L540,434 L565,512 L500,512 Z" fill="url(#housing)" stroke="#7b91a6" stroke-width="2"/>
-      <rect x="737" y="476" width="46" height="38" rx="4" fill="#1c5b64"/><rect x="875" y="476" width="46" height="38" rx="4" fill="#1c5b64"/>
+      <!-- Grey tangential outlet, flange and an exposed passage window. -->
+      <path d="M654,353 Q719,320 786,358 L849,375 L849,487 L770,499 Q707,502 664,469 Z" fill="url(#castMetal)" stroke="#7b8788" stroke-width="2.5"/>
+      <path d="M830,367 L1054,397 L1054,514 L830,484 Z" fill="url(#pipeMetal)" stroke="#727f81" stroke-width="2"/>
+      <ellipse cx="831" cy="425" rx="38" ry="86" fill="url(#castMetal)" stroke="#a0aaa7" stroke-width="3"/>
+      <ellipse cx="840" cy="426" rx="26" ry="70" fill="url(#wallMetal)" stroke="#d3d5ca" stroke-width="3"/>
+      <path d="M851,367 L1054,397 L1054,514 L851,484 Z" fill="url(#pipeMetal)" stroke="#727f81" stroke-width="2"/>
+      <path d="M859,410 L1048,420 L1048,452 L859,443 Z" fill="url(#outletAir)" stroke="#77827f" stroke-width="2"/>
+      <ellipse cx="1054" cy="456" rx="8" ry="58" fill="#47575b" stroke="#c3cac4" stroke-width="3"/>
+      <path d="M1017,432 H1044" stroke="#ffbd86" stroke-width="3"/><polygon points="1049,432 1037,426 1037,438" fill="#ffbd86"/>
 
-      <!-- Curved volute housing and tangential discharge connection -->
-      <path d="M591,195 C624,232 627,289 610,341 C584,425 512,476 427,466 C331,456 268,387 277,293 C286,196 365,137 454,144 C500,145 542,163 571,185 L638,121 L989,121 L989,202 L638,202 Q612,196 591,195 Z" fill="url(#housing)" stroke="#8da4b9" stroke-width="5"/>
-      <path d="M570,184 Q617,161 657,161 L983,161" fill="none" stroke="#172d3d" stroke-width="61"/>
-      <path d="M570,184 Q617,161 657,161 L983,161" fill="none" stroke="url(#warmPipe)" stroke-width="46"/>
-      <rect x="957" y="111" width="18" height="102" rx="3" fill="#607b90" stroke="#b4c3d1" stroke-width="2"/>
-      <circle cx="966" cy="124" r="3" fill="#142b3c"/><circle cx="966" cy="201" r="3" fill="#142b3c"/>
-      <polygon points="1017,161 993,148 993,174" fill="{ORANGE}"/>
-      <line x1="981" y1="161" x2="1004" y2="161" stroke="{ORANGE}" stroke-width="4"/>
-      <text x="795" y="243" text-anchor="middle" font-size="14" fill="#b9c8d6">Outlet discharge pipe</text>
-      <path d="M795,227 L795,204" stroke="#6b8297" fill="none"/>
+      <path d="M859,372 L1049,401" fill="none" stroke="#f2f0df" stroke-width="3" opacity=".7"/>
+      <path d="M859,481 L1048,509" fill="none" stroke="#4e6065" stroke-width="3" opacity=".65"/>
+      <ellipse cx="831" cy="425" rx="36" ry="84" fill="none" stroke="#ececdf" stroke-width="1.5"/>
+      <ellipse cx="840" cy="426" rx="28" ry="72" fill="none" stroke="#6b7a7c" stroke-width="1.2"/>
+      {''.join(outlet_bolts)}
 
-      <!-- Front cover is cut away to expose the impeller -->
-      <circle cx="445" cy="302" r="137" fill="#112a3b" stroke="#a1b1c1" stroke-width="3"/>
-      <circle cx="445" cy="302" r="126" fill="#162f43" stroke="#bf8053" stroke-width="13"/>
-      {bolts}
-      <text x="238" y="178" font-size="14" fill="#b9c8d6">Volute housing</text>
-      <path d="M328,182 L345,192" stroke="#94a3b8" fill="none"/>
+      <!-- Volute: rear shell and the two front sides of a sectioned casting. -->
+      <path d="M178,430 C177,340 291,286 450,286 C609,286 724,345 724,430 L724,482 C724,546 653,592 573,609 L573,538 C643,515 678,478 678,433 C678,368 578,329 450,329 C322,329 222,368 222,433 C222,478 257,515 327,538 L327,609 C240,592 178,544 178,482 Z" fill="url(#castMetal)" stroke="#7b8687" stroke-width="3"/>
+      <path d="M178,461 C184,514 239,552 327,573 L327,585 C243,566 186,530 178,483 Z M573,573 C656,551 714,516 724,461 L724,484 C716,532 659,568 573,585 Z" fill="#697579"/>
+      <path d="M178,485 C190,537 246,576 327,593 M573,593 C655,574 712,539 724,485" fill="none" stroke="#e0e0d2" stroke-width="5"/>
+      <g>{volute_finish}</g>
+      <g>{''.join(case_bolts)}</g>
+      <ellipse cx="450" cy="436" rx="226" ry="106" fill="url(#innerMetal)" stroke="#697779" stroke-width="3"/>
 
-      <!-- Shaft, coupling and motor are a schematic projected view -->
-      <path d="M533,365 L711,441" stroke="#0a1420" stroke-width="24"/>
-      <path d="M533,365 L711,441" stroke="url(#shaftMetal)" stroke-width="15"/>
-      <path d="M578,384 L700,436" stroke="#60768c" stroke-width="8" stroke-dasharray="4 16">{shaft_motion}</path>
-      <g transform="translate(665 421) rotate(23)"><rect x="-20" y="-16" width="39" height="32" rx="5" fill="#ba8d4b" stroke="#f3d19a" stroke-width="2"/><path d="M-10,-14 V14 M2,-14 V14 M13,-14 V14" stroke="#6b512d" stroke-width="3"/></g>
-      <text x="620" y="476" text-anchor="middle" font-size="13" fill="#cbd5e1">Drive shaft &amp; coupling</text>
+      <!-- The vaneless radial diffuser surrounds the impeller exit. -->
+      <path d="M220,445 A230,108 0 1,0 680,445 A230,108 0 1,0 220,445 M283,445 A167,75 0 1,0 617,445 A167,75 0 1,0 283,445" fill="url(#castMetal)" fill-rule="evenodd" stroke="#697d82" stroke-width="1.5"/>
+      <path d="M225,446 A225,103 0 0,0 675,446" fill="none" stroke="#e9e8dc" stroke-width="5"/>
 
-      <rect x="705" y="382" width="224" height="96" rx="18" fill="url(#motorMetal)" stroke="#6b9eaa" stroke-width="3"/>
-      <ellipse cx="708" cy="430" rx="25" ry="48" fill="#23616b" stroke="#85b3bc" stroke-width="3"/>
-      {fins}
-      <ellipse cx="929" cy="430" rx="24" ry="48" fill="#123d49" stroke="#739ba7" stroke-width="3"/>
-      <ellipse cx="929" cy="430" rx="15" ry="35" fill="#0b2534" stroke="#496f82"/>
-      <path d="M923,401 V459 M932,398 V462 M940,407 V453" stroke="#7094a5" stroke-width="2"/>
-      <rect x="779" y="358" width="65" height="27" rx="4" fill="#256371" stroke="#79a6b0" stroke-width="2"/>
-      <rect x="778" y="411" width="65" height="28" rx="3" fill="#a5bfc9"/>
-      <text x="810" y="430" text-anchor="middle" font-size="11" fill="#153342">MOTOR</text>
-      <text x="817" y="342" text-anchor="middle" font-size="15" fill="#b9c8d6">Electric motor</text>
+      <path d="M226,443 A224,102 0 0,1 674,443" fill="none" stroke="#465b61" stroke-width="5"/>
+      <path d="M231,445 A219,98 0 0,1 669,445" fill="none" stroke="#f1f0e2" stroke-width="1.7"/>
+      <path d="M279,449 A171,78 0 0,0 621,449" fill="none" stroke="#435e6a" stroke-width="3"/>
+      <path d="M276,447 A174,80 0 0,0 624,447" fill="none" stroke="#d8dfd7" stroke-width="1"/>
 
-      <!-- Rotating impeller; no RPM or detailed blade physics is calculated -->
-      <g transform="translate(445 302)"><g>{blades}{rotation}</g><circle r="31" fill="url(#bladeMetal)" stroke="#e2e8f0" stroke-width="2"/><circle r="18" fill="#0d4560" stroke="{BLUE}" stroke-width="3"/><circle r="5" fill="#cbd5e1"/></g>
-      <text x="449" y="490" text-anchor="middle" font-size="14" fill="#cbd5e1">Impeller visible through cutaway</text>
+      <!-- Lower cutaway faces reveal the section thickness. -->
+      <path d="M246,479 Q278,510 327,525 L327,607 L285,592 L285,540 Q251,521 230,493 Z M654,479 Q622,510 573,525 L573,607 L615,592 L615,540 Q649,521 670,493 Z" fill="url(#cutMetal)" stroke="#6a777b" stroke-width="2"/>
+      <path d="M246,479 Q278,510 327,525 L327,607 L285,592 L285,540 Q251,521 230,493 Z M654,479 Q622,510 573,525 L573,607 L615,592 L615,540 Q649,521 670,493 Z" fill="url(#cutHatch)"/>
 
-      <!-- Axial inlet is shown schematically from the left toward the eye -->
-      <path d="M67,274 L350,274 Q387,274 418,288 L418,316 Q387,329 350,329 L67,329 Z" fill="url(#inletPipe)" stroke="#84a5ba" stroke-width="3"/>
-      <path d="M70,302 L417,302" stroke="#0c4a6e" stroke-width="31"/>
-      <rect x="73" y="264" width="17" height="75" rx="3" fill="#718ea5" stroke="#bdd2de" stroke-width="2"/>
-      <circle cx="81" cy="275" r="3" fill="#0f2b3d"/><circle cx="81" cy="328" r="3" fill="#0f2b3d"/>
-      <path d="M130,302 L187,302" stroke="{BLUE}" stroke-width="3"/><polygon points="201,302 185,293 185,311" fill="{BLUE}"/>
-      <text x="169" y="372" text-anchor="middle" font-size="14" fill="#cbd5e1">Axial inlet to impeller eye</text>
-      <path d="M171,352 L171,333" stroke="#6b8297" fill="none"/>
-      {''.join(paths)}
-      <text x="1008" y="277" text-anchor="end" font-size="16" fill="{ORANGE}">{f'{mass_flow:.2f} kg/s' if running else 'No through-flow'}</text>
-      <text x="79" y="406" font-size="16" fill="{BLUE}">{f'{mass_flow:.2f} kg/s' if running else 'No through-flow'}</text>
-      <text x="550" y="566" text-anchor="middle" font-size="21" fill="{GREEN}">{f'Shaft-power input = {power:.2f} kW' if running else 'Start to evaluate operating conditions'}</text>
-      <text x="550" y="594" text-anchor="middle" font-size="12" fill="#94a3b8">Adiabatic model | Schematic projected view; geometry, motion and internal color progression are illustrative.</text>
+      <!-- Upper axial inlet is cut open at the front to reveal the rotor. -->
+      <path d="M328,207 L328,324 Q337,364 370,378 L370,253 L365,207 Z M572,207 L572,324 Q563,364 530,378 L530,253 L535,207 Z" fill="url(#wallMetal)" stroke="#6c777b" stroke-width="2.5"/>
+      <path d="M328,207 A122,43 0 0,1 572,207 L535,207 A85,28 0 0,0 365,207 Z" fill="url(#castMetal)" stroke="#7b8787" stroke-width="2"/>
+      <path d="M365,207 Q450,174 535,207 L535,308 Q450,276 365,308 Z" fill="url(#innerMetal)"/>
+      <path d="M328,251 Q334,267 365,276 L365,293 Q333,284 328,269 M572,251 Q566,267 535,276 L535,293 Q567,284 572,269" fill="none" stroke="#e1e1d5" stroke-width="7"/>
+      <path d="M348,264 L348,328 Q350,340 361,345 M552,264 L552,328 Q550,340 539,345" fill="none" stroke="#3e4b50" stroke-width="9" stroke-linecap="round"/>
+      <path d="M355,264 L355,323 Q355,333 365,335 M545,264 L545,323 Q545,333 535,335" fill="none" stroke="#dadccf" stroke-width="4"/>
+
+      <path d="M330,211 L330,247 Q334,261 345,265 L345,321 Q346,334 358,339 L358,367 L366,372 L366,389 L349,382 Q337,375 336,361 L336,277 Q325,270 322,256 L322,214 Z" fill="url(#cutMetal)" stroke="#697779" stroke-width="1.5"/>
+      <path d="M570,211 L570,247 Q566,261 555,265 L555,321 Q554,334 542,339 L542,367 L534,372 L534,389 L551,382 Q563,375 564,361 L564,277 Q575,270 578,256 L578,214 Z" fill="url(#cutMetal)" stroke="#697779" stroke-width="1.5"/>
+      <path d="M329,214 L329,244 M571,214 L571,244" stroke="#f0f0df" stroke-width="2"/>
+      <path d="M348,275 V320 Q348,332 359,336 M552,275 V320 Q552,332 541,336" fill="none" stroke="#e4e6d9" stroke-width="2"/>
+      <path d="M365,209 Q450,181 535,209" fill="none" stroke="#dee2d5" stroke-width="2.5"/>
+      <path d="M366,216 Q450,188 534,216" fill="none" stroke="#2c434d" stroke-width="1.8" opacity=".7"/>
+      <path d="M369,288 Q450,262 531,288 M369,293 Q450,268 531,293" fill="none" stroke="#697e7f" stroke-width="1.2" opacity=".8"/>
+
+      <!-- Projected rotor frames turn the blue radial blades about the inlet axis. -->
+      {rotor}
+      <!-- The sectioned sidewalls partly cover the outermost blade roots. -->
+      <path d="M328,289 L347,296 L347,367 L364,376 L364,401 L347,394 Q332,386 328,365 Z M572,289 L553,296 L553,367 L536,376 L536,401 L553,394 Q568,386 572,365 Z" fill="url(#cutMetal)" stroke="#6e797c" stroke-width="2"/>
+      <g clip-path="url(#exposedFlow)">{''.join(particles)}</g>
+
+      <!-- Component labels follow the supplied reference layout. -->
+      <g font-size="20" fill="#e2e8f0" stroke="none">
+        <text x="450" y="157" text-anchor="middle">Inlet</text>
+        <text x="58" y="358">Volute</text>
+        <text x="754" y="209">Ported shroud</text>
+        <text x="393" y="634">Impeller</text>
+        <text x="739" y="574">Radial diffuser</text>
+        <text x="921" y="609">Outlet pipe</text>
+      </g>
+      <g stroke="#94a3b8" stroke-width="1.8" fill="none" stroke-linecap="round">
+        <path d="M450,169 L450,193"/>
+        <path d="M122,364 L201,414"/>
+        <path d="M744,215 L557,316"/>
+        <path d="M445,614 L451,491"/>
+        <path d="M730,563 L632,485"/>
+        <path d="M973,587 L1000,476"/>
+      </g>
+      <text x="32" y="686" fill="{BLUE}" font-size="19">{flow_text}</text>
+      <text x="1068" y="686" text-anchor="end" fill="{GREEN}" font-size="22">{power_text}</text>
+      <text x="550" y="724" text-anchor="middle" fill="#94a3b8" font-size="13">Illustrative cutaway | Rotation, flow paths and color progression are schematic; speed and internal states are not calculated.</text>
     </g></svg>'''
 
 
@@ -187,118 +357,35 @@ def show_compressor_diagram(P1, P2, T1, T2, mass_flow, power, running=True):
     """Displays compressor and current operating conditions."""
     st.image(compressor_svg(P1, P2, T1, T2, mass_flow, power, running,
                            not st.session_state.get("reduce_motion", False)), width="stretch")
-    st.caption("The shaft and particles illustrate operation. Blue and orange identify inlet and outlet states.")
-
-
-def _show_pressure_ratio_plots(P1, P2, T1, mass_flow, efficiency):
-    """Compare steady operating conditions as outlet pressure varies."""
-
-    # Generate 61 outlet pressures.
-    # Extend the range if needed to include the selected outlet pressure.
-    maximum_pressure = max(8.0 * P1, P2)
-
-    outlet_pressures = [
-        1.01 * P1 + (maximum_pressure - 1.01 * P1) * i / 60
-        for i in range(61)
-    ]
-
-    ideal_temperatures = []
-    actual_temperatures = []
-    powers = []
-
-    # Use the same thermodynamic model for every plotted condition.
-    for outlet_pressure in outlet_pressures:
-        case = calculate_compressor(
-            P1=P1,
-            P2=outlet_pressure,
-            T1=T1,
-            mass_flow=mass_flow,
-            efficiency=efficiency,
-        )
-
-        ideal_temperatures.append(case["T2a"])
-        actual_temperatures.append(case["T2"])
-        powers.append(case["power"])
-
-    pressure_ratios = [outlet_pressure / P1
-                       for outlet_pressure in outlet_pressures]
-
-    # Outlet-temperature graph.
-    temperature_plot = go.Figure()
-
-    temperature_plot.add_trace(go.Scatter(
-        x=pressure_ratios,
-        y=ideal_temperatures,
-        mode="lines",
-        name="Ideal isentropic outlet",
-        line=dict(color="#2563eb", dash="dash"),
-    ))
-
-    temperature_plot.add_trace(go.Scatter(
-        x=pressure_ratios,
-        y=actual_temperatures,
-        mode="lines",
-        name="Actual outlet",
-        line=dict(color="#c2410c"),
-    ))
-
-    temperature_plot.update_layout(
-        title="Outlet Temperature vs. P2/P1",
-        xaxis_title="P2/P1",
-        yaxis_title="Outlet temperature (K)",
-        hovermode="x unified",
-    )
-
-    # Compressor-power graph.
-    power_plot = go.Figure()
-
-    power_plot.add_trace(go.Scatter(
-        x=pressure_ratios,
-        y=powers,
-        mode="lines",
-        name="Actual shaft-power input",
-        line=dict(color="#15803d"),
-    ))
-
-    power_plot.update_layout(
-        title="Compressor Power vs. P2/P1",
-        xaxis_title="P2/P1",
-        yaxis_title="Shaft-power input (kW)",
-    )
-
-    st.subheader("Performance Plots")
-
-    st.caption(
-        f"Outlet pressure varies while P1 = {P1:.1f} kPa absolute, "
-        f"T1 = {T1:.1f} K, mass flow = {mass_flow:.2f} kg/s, "
-        f"and efficiency = {efficiency * 100:.0f}% remain fixed. "
-        "Each point represents a separate steady operating condition."
-    )
-
-    st.plotly_chart(temperature_plot, width="stretch")
-    st.plotly_chart(power_plot, width="stretch")
+    st.caption("Illustrative axial inlet, radial impeller/diffuser and volute outlet. Blue-to-orange particles show the flow direction; their motion and color progression are schematic.")
 
 
 def build_sweep(mode, P1, P2, T1, mass_flow, efficiency):
-    """Generate independent steady operating points using the existing model."""
+    """Sample only inside the chosen profile, holding the other inputs fixed."""
+    validate_profile(P1, P2, T1, mass_flow, efficiency)
     selected = {"Outlet pressure": P2, "Efficiency": efficiency*100,
                 "Mass flow": mass_flow, "Inlet temperature": T1, "Inlet pressure": P1}[mode]
     if mode == "Efficiency":
-        low, high, axis = min(40.0, selected), 100.0, "Isentropic efficiency (%)"
+        low, high, axis = EFFICIENCY_RANGE[0]*100, EFFICIENCY_RANGE[1]*100, "Isentropic efficiency (%)"
     elif mode == "Mass flow":
-        low, high, axis = min(0.01, selected), max(0.25, selected), "Mass flow rate (kg/s)"
+        low, high = MASS_FLOW_RANGE
+        axis = "Mass flow rate (kg/s)"
     elif mode == "Inlet temperature":
-        low, high, axis = min(280.0, selected), max(320.0, selected), "Inlet temperature (K)"
+        low, high = T1_RANGE
+        axis = "Inlet temperature (K)"
     elif mode == "Inlet pressure":
-        low, high, axis = min(80.0, P1, P2*0.5), min(max(120.0, P1), P2*0.999), "Inlet pressure (kPa absolute)"
-        high = max(high, P1)
+        low, high = max(P1_RANGE[0], P2/RATIO_RANGE[1]), min(P1_RANGE[1], P2/RATIO_RANGE[0])
+        axis = "Inlet pressure (kPa absolute)"
     else:
-        low, high, axis = min(P1*1.01, P2), max(P1*8, P2), "Outlet pressure (kPa absolute)"
+        low, high, axis = P1*RATIO_RANGE[0], P1*RATIO_RANGE[1], "Outlet pressure (kPa absolute)"
     xs = sorted(set([low+(high-low)*i/60 for i in range(61)]+[selected]))
     rows = []
+    varied = {"Outlet pressure": "P2", "Efficiency": "efficiency", "Mass flow": "mass_flow",
+              "Inlet temperature": "T1", "Inlet pressure": "P1"}[mode]
     for x in xs:
         inputs = dict(P1=P1, P2=P2, T1=T1, mass_flow=mass_flow, efficiency=efficiency)
-        inputs[{"Outlet pressure":"P2", "Efficiency":"efficiency", "Mass flow":"mass_flow", "Inlet temperature":"T1", "Inlet pressure":"P1"}[mode]] = x/100 if mode=="Efficiency" else x
+        inputs[varied] = x/100 if mode == "Efficiency" else x
+        validate_profile(**inputs)
         case = calculate_compressor(**inputs)
         rows.append(dict(x=x, **inputs, **case))
     return axis, selected, rows
@@ -363,7 +450,7 @@ def show_performance_plots(P1, P2, T1, mass_flow, efficiency, compact=False):
                             xanchor="left", yanchor="top", font=dict(size=12)),
             )
         st.plotly_chart(figure, width="stretch")
-    st.caption("Diamonds mark the current sidebar setting. Each curve compares separate steady operating conditions.")
+    st.caption("Diamonds mark the current sidebar setting. Each curve compares separate steady operating conditions inside the 1.1–3.0 stage-ratio teaching profile. Temperature axes use Kelvin.")
     with st.expander("Graph details & CSV"):
         st.caption("Held fixed: " + held + ".")
         st.caption("Curves may include conditions above the educational operating limits. Such points illustrate the model and are not equipment operating recommendations.")
@@ -395,8 +482,8 @@ def show_integrated_dashboard(P1, P2, T1, mass_flow, efficiency, results):
                 ("Inlet pressure P1", P1, "kPa", None, False),
                 ("Outlet pressure P2", P2, "kPa", None, False),
                 ("Inlet temperature T1", T1, "K", None, False),
-                ("Outlet temperature T2", results["T2"], "K", 600.0, False),
-                ("Shaft-power input", results["power"], "kW", 30.0, False),
+                ("Outlet temperature T2", results["T2"], "K", TEMPERATURE_LIMIT, False),
+                ("Shaft-power input", results["power"], "kW", POWER_LIMIT, False),
                 ("Isentropic efficiency", efficiency*100, "%", None, True),
             ]
             motion = not st.session_state.get("reduce_motion", False)
@@ -404,7 +491,8 @@ def show_integrated_dashboard(P1, P2, T1, mass_flow, efficiency, results):
                 for column, item in zip(st.columns(2), items[offset:offset+2]):
                     with column:
                         st.image(gauge_svg(*item, motion=motion, compact=True), width="stretch")
-            st.caption("Demo limits: T2 600 K; power 30 kW. Efficiency target: 80% or higher.")
+            st.caption(f"Teaching thresholds: T2 {TEMPERATURE_LIMIT:g} K ({celsius(TEMPERATURE_LIMIT):.2f} °C); power {POWER_LIMIT:g} kW. Efficiency target: 80% or higher.")
+            st.caption(f"Inlet: {celsius(T1):.2f} °C; outlet: {celsius(results['T2']):.2f} °C.")
         else:
             st.info("Start with valid inputs to display operating gauges.")
     with diagram_panel:
@@ -420,9 +508,11 @@ def show_integrated_dashboard(P1, P2, T1, mass_flow, efficiency, results):
             col2.metric("Temperature rise T2 - T1", f"{results['T2']-T1:.2f} K")
         else:
             st.caption("No through-flow or operating results are displayed while stopped or invalid.")
+    st.caption(f"Discharge temperature is before cooling: {celsius(results['T2']):.2f} °C." if running else "Start to evaluate the discharge state.")
     st.caption("Gauges and the compressor share the full available width. Use the image fullscreen control or expanded visuals below for a closer look. On phones, the columns may stack.")
     with st.expander("Gauge colors & interpretation"):
-        st.caption("Calculated steady-state values; pressures are absolute. Green = within the selected demonstration limit, amber = 80–100% of it, red = above it. Efficiency bands: below 60%, 60–80%, and 80–100%. Blue gauges indicate state values with no equipment rating assumed. Scales expand to keep values visible. These are educational targets, not equipment safety ratings.")
+        st.caption(f"Temperature: caution at {TEMPERATURE_CAUTION:g} K ({celsius(TEMPERATURE_CAUTION):.2f} °C), warning above {TEMPERATURE_LIMIT:g} K ({celsius(TEMPERATURE_LIMIT):.2f} °C). Power: caution at {POWER_CAUTION:g} kW, warning above {POWER_LIMIT:g} kW. These are chosen teaching thresholds, not equipment ratings.")
+        st.caption("Calculated steady-state values; pressures are absolute. Green = below the teaching caution threshold; amber = caution; red = above the teaching warning threshold. Efficiency bands: below 60%, 60–80%, and 80–100%. Blue gauges indicate state values with no equipment rating assumed. Scales expand to keep values visible. These are educational targets, not equipment safety ratings.")
     with st.expander("Expanded gauges & compressor diagram"):
         if running:
             show_dashboard(P1, P2, T1, mass_flow, efficiency, results)

@@ -8,16 +8,19 @@ from datetime import datetime, timezone
 from io import BytesIO
 from math import isclose
 from compressor_model import calculate_compressor
+from lab_config import (
+    RATIO_RANGE, TEMPERATURE_CAUTION, TEMPERATURE_LIMIT,
+    POWER_CAUTION, POWER_LIMIT, celsius, validate_profile,
+)
 
 
 CP = 1.005  # kJ/(kg*K), matching the existing compressor model
 K = 1.4
-TEMPERATURE_LIMIT = 600.0  # K, educational demonstration limit
-POWER_LIMIT = 30.0        # kW, educational demonstration limit
 
 
 def make_snapshot(P1, P2, T1, mass_flow, efficiency, results=None):
     """Validate inputs and use the existing model as the numerical authority."""
+    validate_profile(P1, P2, T1, mass_flow, efficiency)
     calculated = calculate_compressor(P1, P2, T1, mass_flow, efficiency)
     if results is not None:
         for name, value in calculated.items():
@@ -31,6 +34,8 @@ def make_snapshot(P1, P2, T1, mass_flow, efficiency, results=None):
     data["energy_residual"] = data["power"] + mass_flow*CP*T1 - mass_flow*CP*data["T2"]
     data["temperature_ok"] = data["T2"] <= TEMPERATURE_LIMIT
     data["power_ok"] = data["power"] <= POWER_LIMIT
+    data["temperature_status"] = "ABOVE LIMIT" if not data["temperature_ok"] else "NEAR LIMIT" if data["T2"] >= TEMPERATURE_CAUTION else "WITHIN LIMIT"
+    data["power_status"] = "ABOVE LIMIT" if not data["power_ok"] else "NEAR LIMIT" if data["power"] >= POWER_CAUTION else "WITHIN LIMIT"
     return data
 
 
@@ -118,27 +123,28 @@ def build_results_pdf(data):
     add_table("1. Operating inputs", [
         ("Absolute inlet pressure P1",f"{d['P1']:.4g} kPa"),
         ("Absolute outlet pressure P2",f"{d['P2']:.4g} kPa"),
-        ("Inlet temperature T1",f"{d['T1']:.4g} K"),
+        ("Inlet temperature T1",f"{d['T1']:.4g} K ({celsius(d['T1']):.2f} deg C)"),
         ("Air mass flow rate",f"{d['mass_flow']:.4g} kg/s"),
         ("Compressor isentropic efficiency",f"{d['efficiency']*100:.2f}%"),
     ])
     add_table("2. Calculated results", [
         ("P2/P1",f"{d['pressure_ratio']:.4f}"),
-        ("Ideal isentropic outlet temperature T2a",f"{d['T2a']:.2f} K"),
-        ("Actual outlet temperature T2",f"{d['T2']:.2f} K"),
+        ("Ideal isentropic outlet temperature T2a",f"{d['T2a']:.2f} K ({celsius(d['T2a']):.2f} deg C)"),
+        ("Actual outlet temperature T2",f"{d['T2']:.2f} K ({celsius(d['T2']):.2f} deg C)"),
         ("Temperature rise T2 - T1",f"{d['temperature_rise']:.2f} K"),
         ("Specific work input",f"{d['specific_work']:.2f} kJ/kg"),
         ("Required compressor shaft-power input",f"{d['power']:.2f} kW"),
     ])
     add_table("3. Educational operating-limit status", [
-        ("Outlet temperature <= 600 K", "WITHIN LIMIT" if d['temperature_ok'] else "ABOVE LIMIT"),
-        ("Shaft-power input <= 30 kW", "WITHIN LIMIT" if d['power_ok'] else "ABOVE LIMIT"),
+        (f"Stage ratio {RATIO_RANGE[0]:g} to {RATIO_RANGE[1]:g}", "WITHIN TEACHING RANGE"),
+        (f"Outlet temperature <= {TEMPERATURE_LIMIT:g} K ({celsius(TEMPERATURE_LIMIT):.2f} deg C)", d["temperature_status"]),
+        (f"Shaft-power input <= {POWER_LIMIT:g} kW", d["power_status"]),
     ])
     story.append(Spacer(1,7))
-    story.append(Paragraph("These are selected educational demonstration limits, not manufacturer safety ratings. They differ from the supply-mission targets. This snapshot does not certify mission success or troubleshooting completion.",styles["SmallNote"]))
+    story.append(Paragraph(f"These are selected teaching thresholds, not manufacturer safety ratings. Temperature caution begins at {TEMPERATURE_CAUTION:g} K; power caution at {POWER_CAUTION:g} kW. They differ from the stricter supply-mission targets. This snapshot does not certify mission success or troubleshooting completion.",styles["SmallNote"]))
     story.append(Paragraph("4. Assumptions and interpretation",styles["SectionLabel"]))
     story.append(Paragraph("Single steady-state, adiabatic compressor; ideal-gas air; constant cp = 1.005 kJ/(kg K) and k = 1.40; no leakage; negligible kinetic and potential energy changes. Shaft-work input is positive. Motor electrical losses, startup dynamics and internal flow profiles are not modeled.",styles["SmallNote"]))
-    story.append(Paragraph("Values are simulation predictions, not measurements. The impeller/motor drawing is illustrative. Calculations retain unrounded intermediate values. The model has not been validated against experimental compressor data.",styles["SmallNote"]))
+    story.append(Paragraph("Values are simulation predictions, not measurements. The cutaway drawing is illustrative. Discharge temperature is before cooling. Calculations retain unrounded intermediate values. The selected ranges are a teaching envelope, not a machine performance map. The model has not been validated against experimental compressor data.",styles["SmallNote"]))
     story.append(Paragraph(f"Internal balance residuals: mass = {d['mass_residual']:.3e} kg/s; energy = {d['energy_residual']:.3e} kW. Equal mass flow is imposed and the energy check uses the same model equations; these demonstrate consistency, not independent experimental validation.",styles["SmallNote"]))
 
     def footer(canvas, document):
@@ -164,6 +170,7 @@ def show_theory_and_export(P1, P2, T1, mass_flow, efficiency, results):
         return
     data = make_snapshot(P1, P2, T1, mass_flow, efficiency, results)
     st.caption("Temperatures use Kelvin and pressures are absolute. cp = 1.005 kJ/(kg K), k = 1.40. Substitutions show up to six significant figures for readability; calculations retain full intermediate precision.")
+    st.write(f"Actual outlet: {data['T2']:.2f} K = {celsius(data['T2']):.2f} °C, before any cooling.")
     for title, equation, substitution, explanation in calculation_steps(data):
         with st.expander(title, expanded=True):
             st.latex(equation)

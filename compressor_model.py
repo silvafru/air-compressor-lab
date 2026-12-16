@@ -42,9 +42,9 @@ def calculate_compressor(P1, P2, T1, mass_flow, efficiency):
 
     #Wrote extra piece of code to test/confirm code calculation accuracy.
 if __name__ == "__main__":
-    results = calculate_compressor(P1=100, P2=500, T1=300, mass_flow=0.10, efficiency=0.80)
+    results = calculate_compressor(P1=100, P2=200, T1=300, mass_flow=0.10, efficiency=0.80)
 
-    print("Air Compressor: Test Example")
+    print("Air Compressor: Default 2:1 Test Example")
     print(f"Ideal outlet temperature: {results['T2a']:.2f} K")
     print(f"Actual outlet temperature: {results['T2']:.2f} K")
     print(f"Specific work input: {results['specific_work']:.2f} kJ/kg")

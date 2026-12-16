@@ -5,6 +5,11 @@ from compare_AB import show_case_comparison
 from missions import show_mission, show_troubleshooting
 from validation import show_validation
 from theory_export import show_theory_and_export
+from lab_config import (
+    DEFAULTS, PROFILE_VERSION, P1_RANGE, T1_RANGE, MASS_FLOW_RANGE,
+    EFFICIENCY_RANGE, RATIO_RANGE, TEMPERATURE_LIMIT, POWER_LIMIT,
+    celsius, validate_profile,
+)
 
 
 st.set_page_config(
@@ -13,17 +18,16 @@ st.set_page_config(
 )
 
 # Store input defaults and equipment state for the controls.
-DEFAULTS = {
-    "input_P1": 100.0,
-    "input_P2": 500.0,
-    "input_T1": 300.0,
-    "input_mass_flow": 0.10,
-    "input_efficiency": 80,
-}
+# Migrate an open session once, before creating widgets with the new bounds.
+if st.session_state.get("operating_profile_version") != PROFILE_VERSION:
+    for key, value in DEFAULTS.items():
+        st.session_state[key] = value
+    st.session_state["compressor_running"] = False
+    st.session_state.pop("loaded_fault", None)
+    st.session_state["operating_profile_version"] = PROFILE_VERSION
 
 for key, value in DEFAULTS.items():
     st.session_state.setdefault(key, value)
-
 st.session_state.setdefault("compressor_running", False)
 
 
@@ -65,7 +69,7 @@ def show_saved_cases():
     st.table(table)
 
     st.caption(
-        "Saved cases are previous records, not current operating results."
+        "Saved cases are previous records and may use the earlier teaching profile."
     )
 
 
@@ -82,6 +86,19 @@ with st.expander("About the compressor model"):
         "with constant specific heats and negligible changes in "
         "potential and kinetic energy."
     )
+    st.write(
+        "The default is a 2:1 pressure ratio. The selected teaching envelope is "
+        "1.1:1–3:1, with inlet pressure 80–120 kPa absolute and inlet temperature "
+        "280–320 K. This is an illustrative single-stage example, not a validated "
+        "performance map for a specific compressor. Discharge temperature is before cooling."
+    )
+    st.caption(
+        "Pressure-ratio context: Atlas Copco describes approximately 3:1 for the "
+        "single-stage centrifugal air compressors in its introductory guide. "
+        "The other ranges and warning thresholds are selected lab settings."
+    )
+    st.markdown("[Pressure-ratio reference](https://www.atlascopco.com/en-ae/compressors/air-compressor-blog/discover-the-benefits-of-centrifugal-compressors)")
+    st.markdown("[Compressor-equation reference](https://www.grc.nasa.gov/www/K-12/BGP/compth.html)")
 
 st.sidebar.checkbox("Reduce animation", key="reduce_motion", help="Show static gauges and internal schematic without moving particles or shaft.")
 
@@ -114,28 +131,32 @@ st.sidebar.header("System Conditions")
 
 P1 = st.sidebar.number_input(
     "Absolute inlet pressure, P1 (kPa)",
-    min_value=1.0,
+    min_value=P1_RANGE[0],
+    max_value=P1_RANGE[1],
     key="input_P1",
     step=10.0,
 )
 
 P2 = st.sidebar.number_input(
     "Absolute outlet pressure, P2 (kPa)",
-    min_value=1.0,
+    min_value=P1_RANGE[0],
+    max_value=P1_RANGE[1]*RATIO_RANGE[1],
     key="input_P2",
     step=10.0,
 )
 
 T1 = st.sidebar.number_input(
     "Inlet temperature, T1 (K)",
-    min_value=1.0,
+    min_value=T1_RANGE[0],
+    max_value=T1_RANGE[1],
     key="input_T1",
     step=10.0,
 )
 
 mass_flow = st.sidebar.number_input(
     "Mass flow rate (kg/s)",
-    min_value=0.01,
+    min_value=MASS_FLOW_RANGE[0],
+    max_value=MASS_FLOW_RANGE[1],
     key="input_mass_flow",
     step=0.01,
     format="%.2f",
@@ -143,18 +164,25 @@ mass_flow = st.sidebar.number_input(
 
 efficiency_pct = st.sidebar.slider(
     "Compressor isentropic efficiency (%)",
-    min_value=1,
+    min_value=int(EFFICIENCY_RANGE[0]*100),
     max_value=100,
     key="input_efficiency",
 )
 
+st.sidebar.caption("100% efficiency is an ideal reference; low efficiencies support fault exercises.")
 efficiency = efficiency_pct / 100.0
+st.sidebar.caption(
+    f"Selected ratio: {P2/P1:.2f}. Teaching range: {RATIO_RANGE[0]:g}–{RATIO_RANGE[1]:g}. "
+    f"For this inlet pressure, P2 must be {P1*RATIO_RANGE[0]:g}–{P1*RATIO_RANGE[1]:g} kPa absolute."
+)
+st.sidebar.caption(f"Inlet temperature: {celsius(T1):.2f} °C. Calculations use Kelvin.")
 
 # Calculate results using separate thermo model
 results = None
 
 if st.session_state["compressor_running"]:
     try:
+        validate_profile(P1, P2, T1, mass_flow, efficiency)
         results = calculate_compressor(
             P1=P1,
             P2=P2,
@@ -187,28 +215,23 @@ with free_play_tab:
     show_integrated_dashboard(P1, P2, T1, mass_flow, efficiency, results)
 
     if results is not None:
-        #  operating limits for the compressor
-        temperature_limit = 600.0  # units K
-        power_limit = 30.0         # units kW
-
+        # Operating warnings are shared with the gauges, faults and PDF.
         st.caption(
-            "Operating limits: outlet temperature "
-            "600 K and shaft-power input 30 kW. "
-            "These are educational demonstration limits, not manufacturer ratings."
+            f"Teaching warning thresholds: outlet temperature {TEMPERATURE_LIMIT:g} K "
+            f"({celsius(TEMPERATURE_LIMIT):.2f} °C), shaft power {POWER_LIMIT:g} kW. "
+            "These are lab choices, not manufacturer safety ratings."
         )
-
-        if results["T2"] > temperature_limit:
+        if results["T2"] > TEMPERATURE_LIMIT:
             st.warning(
-                "Outlet temperature exceeds 600 K demonstration "
-                "limit. At fixed inlet conditions, reducing the outlet pressure "
-                "or increasing efficiency lowers the outlet temperature."
+                f"Outlet temperature {results['T2']:.2f} K ({celsius(results['T2']):.2f} °C) "
+                f"exceeds the {TEMPERATURE_LIMIT:g} K teaching threshold. "
+                "At fixed inlet conditions, reducing outlet pressure or increasing efficiency lowers it."
             )
-
-        if results["power"] > power_limit:
+        if results["power"] > POWER_LIMIT:
             st.warning(
-                "Required power exceeds 30 kW limit. "
-                "Increasing efficiency, reducing mass flow, or reducing "
-                "outlet pressure can lower its power requirement."
+                f"Required shaft power {results['power']:.2f} kW exceeds the {POWER_LIMIT:g} kW "
+                "teaching threshold. Increasing efficiency, reducing mass flow, or reducing "
+                "outlet pressure can lower the requirement."
             )
         with st.expander("Validation Checks"):
             show_validation(
@@ -218,6 +241,7 @@ with free_play_tab:
             )
 
 with comparison_tab:
+    st.caption("Saved cases are historical snapshots and may include the earlier high-ratio profile. Compare their recorded inputs before interpreting differences.")
     if results is None:
         show_saved_cases()
 
